@@ -1,0 +1,637 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Keypoint Annotator</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: Arial, sans-serif;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            background-color: #f0f0f0;
+        }
+
+        #controls {
+            background-color: #2c3e50;
+            color: white;
+            padding: 15px;
+            display: flex;
+            gap: 10px;
+            align-items: center;
+            flex-wrap: wrap;
+        }
+
+        button {
+            background-color: #3498db;
+            color: white;
+            border: none;
+            padding: 8px 16px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+
+        button:hover {
+            background-color: #2980b9;
+        }
+
+        button:active {
+            background-color: #1f5f8b;
+        }
+
+        #fileInput {
+            display: none;
+        }
+
+        #info {
+            margin-left: 20px;
+            font-size: 14px;
+        }
+
+        #zoom-info {
+            margin-left: 10px;
+            font-size: 14px;
+        }
+
+        #canvas-container {
+            flex: 1;
+            position: relative;
+            overflow: hidden;
+            background-color: #34495e;
+        }
+
+        #canvas {
+            position: absolute;
+            cursor: crosshair;
+        }
+
+        #canvas.panning {
+            cursor: move;
+        }
+
+        #status {
+            background-color: #2c3e50;
+            color: white;
+            padding: 8px 15px;
+            font-size: 13px;
+            text-align: center;
+        }
+
+        .separator {
+            width: 1px;
+            height: 20px;
+            background-color: rgba(255, 255, 255, 0.3);
+            margin: 0 10px;
+        }
+
+        /* Toast notification styles */
+        .toast {
+            position: fixed;
+            bottom: 80px;
+            left: 20px;
+            background-color: #2c3e50;
+            color: white;
+            padding: 12px 16px;
+            border-radius: 6px;
+            border-left: 4px solid #f39c12;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+            font-size: 13px;
+            z-index: 1000;
+            animation: slideInLeft 0.3s ease-out;
+            max-width: 300px;
+            min-width: 200px;
+        }
+
+        .toast.warning {
+            border-left-color: #e74c3c;
+        }
+
+        .toast.success {
+            border-left-color: #27ae60;
+        }
+
+        .toast.info {
+            border-left-color: #3498db;
+        }
+
+        @keyframes slideInLeft {
+            from {
+                transform: translateX(-400px);
+                opacity: 0;
+            }
+            to {
+                transform: translateX(0);
+                opacity: 1;
+            }
+        }
+
+        @keyframes slideOutLeft {
+            from {
+                transform: translateX(0);
+                opacity: 1;
+            }
+            to {
+                transform: translateX(-400px);
+                opacity: 0;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div id="controls">
+        <button onclick="document.getElementById('fileInput').click()">Open Image</button>
+        <input type="file" id="fileInput" accept="image/*">
+        <button onclick="clearKeypoints()">Clear All</button>
+        <button onclick="saveKeypoints()">Save Points</button>
+        <button onclick="loadKeypoints()">Load Points</button>
+        <button onclick="resetView()">Reset View</button>
+        <div class="separator"></div>
+        <span id="info">No image loaded</span>
+        <div class="separator"></div>
+        <span id="zoom-info">Zoom: 100%</span>
+    </div>
+
+    <div id="canvas-container">
+        <canvas id="canvas"></canvas>
+    </div>
+
+    <div id="status">
+        Left click: Add point | Right click: Remove point | Middle drag / Ctrl+drag: Pan | Scroll: Zoom
+    </div>
+
+    <script>
+        // Canvas and context
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        const container = document.getElementById('canvas-container');
+
+        // State
+        let image = null;
+        let keypoints = [];
+        let imagePath = '';
+        
+        // Zoom and pan
+        let zoomLevel = 1.0;
+        let panOffsetX = 0;
+        let panOffsetY = 0;
+        let isPanning = false;
+        let lastMouseX = 0;
+        let lastMouseY = 0;
+        
+        // Visual settings
+        const pointRadius = 5;
+        const pointColor = '#ff0000';
+        const hoverRadius = 10;
+        let hoveredPointIndex = -1;
+
+        // Initialize canvas size
+        function resizeCanvas() {
+            canvas.width = container.clientWidth;
+            canvas.height = container.clientHeight;
+            if (image) {
+                centerImage();
+            }
+            draw();
+        }
+
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        // File input handler
+        document.getElementById('fileInput').addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            if (file) {
+                imagePath = file.name;
+                const reader = new FileReader();
+                reader.onload = function(event) {
+                    const img = new Image();
+                    img.onload = function() {
+                        image = img;
+                        keypoints = [];
+                        zoomLevel = 1.0;
+                        centerImage();
+                        updateInfo();
+                        draw();
+                    };
+                    img.src = event.target.result;
+                };
+                reader.readAsDataURL(file);
+            }
+        });
+
+        // Get image coordinates from canvas coordinates
+        function canvasToImage(canvasX, canvasY) {
+            const scale = getScale();
+            const imgX = (canvasX - panOffsetX) / (scale * zoomLevel);
+            const imgY = (canvasY - panOffsetY) / (scale * zoomLevel);
+            return { x: imgX, y: imgY };
+        }
+
+        // Get canvas coordinates from image coordinates
+        function imageToCanvas(imgX, imgY) {
+            const scale = getScale();
+            const canvasX = imgX * scale * zoomLevel + panOffsetX;
+            const canvasY = imgY * scale * zoomLevel + panOffsetY;
+            return { x: canvasX, y: canvasY };
+        }
+
+        // Calculate base scale to fit image
+        function getScale() {
+            if (!image) return 1;
+            const scaleW = canvas.width / image.width;
+            const scaleH = canvas.height / image.height;
+            return Math.min(scaleW, scaleH, 1.0);
+        }
+
+        // Center image on canvas
+        function centerImage() {
+            if (!image) return;
+            
+            const scale = getScale();
+            const displayWidth = image.width * scale * zoomLevel;
+            const displayHeight = image.height * scale * zoomLevel;
+            
+            panOffsetX = (canvas.width - displayWidth) / 2;
+            panOffsetY = (canvas.height - displayHeight) / 2;
+        }
+
+        // Draw everything
+        function draw() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            
+            if (!image) return;
+
+            const scale = getScale();
+            const displayWidth = image.width * scale * zoomLevel;
+            const displayHeight = image.height * scale * zoomLevel;
+
+            // Draw image
+            ctx.save();
+            ctx.drawImage(image, panOffsetX, panOffsetY, displayWidth, displayHeight);
+            ctx.restore();
+
+            // Draw keypoints
+            keypoints.forEach((point, index) => {
+                const canvasPos = imageToCanvas(point.x, point.y);
+                
+                // Draw point
+                ctx.beginPath();
+                ctx.arc(canvasPos.x, canvasPos.y, pointRadius, 0, 2 * Math.PI);
+                ctx.fillStyle = pointColor;
+                ctx.fill();
+                ctx.strokeStyle = 'white';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+
+                // Draw point number
+                ctx.fillStyle = 'yellow';
+                ctx.font = 'bold 12px Arial';
+                ctx.fillText((index + 1).toString(), canvasPos.x + pointRadius + 5, canvasPos.y - pointRadius - 2);
+            });
+
+            // Draw hover highlight
+            if (hoveredPointIndex >= 0 && hoveredPointIndex < keypoints.length) {
+                const point = keypoints[hoveredPointIndex];
+                const canvasPos = imageToCanvas(point.x, point.y);
+                
+                ctx.beginPath();
+                ctx.arc(canvasPos.x, canvasPos.y, hoverRadius, 0, 2 * Math.PI);
+                ctx.strokeStyle = 'yellow';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+            }
+        }
+
+        // Mouse events
+        canvas.addEventListener('mousedown', async function(e) {
+            const rect = canvas.getBoundingClientRect();
+            const mouseX = e.clientX - rect.left;
+            const mouseY = e.clientY - rect.top;
+
+            if (e.button === 0) { // Left click
+                if (!isPanning && image) {
+                    const imgPos = canvasToImage(mouseX, mouseY);
+                    
+                    // Check if click is within image bounds
+                    if (imgPos.x >= 0 && imgPos.x < image.width && 
+                        imgPos.y >= 0 && imgPos.y < image.height) {
+                        // Crop 256x256 section centered on click point
+                        // If crop goes out of bounds, align it to the edge
+                        const cropX = Math.max(0, Math.min(imgPos.x - 128, image.width - 256));
+                        const cropY = Math.max(0, Math.min(imgPos.y - 128, image.height - 256));
+                        const cropWidth = 256;
+                        const cropHeight = 256;
+                        
+                        // Create a temporary canvas to extract the crop
+                        const tempCanvas = document.createElement('canvas');
+                        tempCanvas.width = cropWidth;
+                        tempCanvas.height = cropHeight;
+                        const tempCtx = tempCanvas.getContext('2d');
+                        
+                        // Draw the cropped section
+                        tempCtx.drawImage(
+                            image,
+                            cropX, cropY, cropWidth, cropHeight,  // source
+                            0, 0, cropWidth, cropHeight           // destination
+                        );
+                        
+                        // Get the cropped image as a data URL or ImageData
+                        const croppedImageData = tempCtx.getImageData(0, 0, cropWidth, cropHeight);
+                        
+                        console.log(`Cropped image at: (${cropX}, ${cropY}), size: ${cropWidth}x${cropHeight}`);
+                        
+                        // For now, we'll just use the click point as the center
+                        const centerPatch = await runModel(croppedImageData, tempCanvas, imgPos);
+                        
+                        // Transform to original image coordinates
+                        const centerPatchGlobal = {
+                            x: centerPatch.x + cropX,
+                            y: centerPatch.y + cropY
+                        };
+                        
+                        // Add the keypoint
+                        if (centerPatchGlobal.x >= 0 && centerPatchGlobal.x < image.width &&
+                            centerPatchGlobal.y >= 0 && centerPatchGlobal.y < image.height) {
+                            keypoints.push(centerPatchGlobal);
+                            updateInfo();
+                            draw();
+                        }
+                    }
+                }
+            } else if (e.button === 1 || (e.button === 0 && e.ctrlKey)) { // Middle click or Ctrl+Left
+                e.preventDefault();
+                isPanning = true;
+                lastMouseX = mouseX;
+                lastMouseY = mouseY;
+                canvas.classList.add('panning');
+            } else if (e.button === 2) { // Right click
+                e.preventDefault();
+                if (image) {
+                    const nearestIndex = findNearestKeypoint(mouseX, mouseY);
+                    if (nearestIndex !== -1) {
+                        keypoints.splice(nearestIndex, 1);
+                        updateInfo();
+                        draw();
+                    }
+                }
+            }
+        });
+
+        canvas.addEventListener('mousemove', function(e) {
+            const rect = canvas.getBoundingClientRect();
+            const mouseX = e.clientX - rect.left;
+            const mouseY = e.clientY - rect.top;
+
+            if (isPanning) {
+                const dx = mouseX - lastMouseX;
+                const dy = mouseY - lastMouseY;
+                
+                panOffsetX += dx;
+                panOffsetY += dy;
+                
+                lastMouseX = mouseX;
+                lastMouseY = mouseY;
+                
+                draw();
+            } else {
+                // Update hover state
+                const prevHovered = hoveredPointIndex;
+                hoveredPointIndex = findNearestKeypoint(mouseX, mouseY);
+                
+                if (prevHovered !== hoveredPointIndex) {
+                    draw();
+                }
+            }
+        });
+
+        canvas.addEventListener('mouseup', function(e) {
+            if (e.button === 1 || (e.button === 0 && isPanning)) {
+                isPanning = false;
+                canvas.classList.remove('panning');
+            }
+        });
+
+        canvas.addEventListener('mouseleave', function() {
+            isPanning = false;
+            canvas.classList.remove('panning');
+            hoveredPointIndex = -1;
+            draw();
+        });
+
+        // Disable context menu on right click
+        canvas.addEventListener('contextmenu', function(e) {
+            e.preventDefault();
+        });
+
+        // Mouse wheel zoom
+        canvas.addEventListener('wheel', function(e) {
+            e.preventDefault();
+            
+            if (!image) return;
+
+            const rect = canvas.getBoundingClientRect();
+            const mouseX = e.clientX - rect.left;
+            const mouseY = e.clientY - rect.top;
+
+            // Determine zoom direction
+            const zoomFactor = e.deltaY < 0 ? 1.1 : 0.9;
+            const newZoom = zoomLevel * zoomFactor;
+
+            // Clamp zoom level
+            if (newZoom < 0.1 || newZoom > 10) return;
+
+            // Get the image point under the mouse before zoom
+            const imgPosBefore = canvasToImage(mouseX, mouseY);
+
+            // Update zoom
+            zoomLevel = newZoom;
+
+            // Get where that point would be after zoom
+            const canvasPosAfter = imageToCanvas(imgPosBefore.x, imgPosBefore.y);
+
+            // Adjust pan to keep point under mouse
+            panOffsetX += mouseX - canvasPosAfter.x;
+            panOffsetY += mouseY - canvasPosAfter.y;
+
+            // Update display
+            document.getElementById('zoom-info').textContent = `Zoom: ${Math.round(zoomLevel * 100)}%`;
+            draw();
+        });
+
+        // Find nearest keypoint to mouse position
+        function findNearestKeypoint(canvasX, canvasY) {
+            let nearestIndex = -1;
+            let minDist = hoverRadius;
+
+            keypoints.forEach((point, index) => {
+                const canvasPos = imageToCanvas(point.x, point.y);
+                const dist = Math.sqrt(
+                    Math.pow(canvasX - canvasPos.x, 2) + 
+                    Math.pow(canvasY - canvasPos.y, 2)
+                );
+
+                if (dist < minDist) {
+                    minDist = dist;
+                    nearestIndex = index;
+                }
+            });
+
+            return nearestIndex;
+        }
+
+        // Run model on cropped image
+        async function runModel(imageData, canvas, imgPos) {
+            try {
+                // Convert canvas to blob (PNG format)
+                const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+                
+                // Create FormData and append the blob as a file
+                const formData = new FormData();
+                formData.append('file', blob, 'crop.png');
+                
+                // Send to your FastAPI backend
+                const response = await fetch('https://marcellus-superparasitic-payton.ngrok-free.dev/predict', {
+                    method: 'POST',
+                    body: formData
+                });
+                
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+                
+                const result = await response.json();
+                console.log(`Model prediction: center=(${result.target_center[0]}, ${result.target_center[1]}), confidence=${result.confidence}`);
+                if (result.confidence < 0.5) {
+                    showToast(`Low confidence prediction: ${(result.confidence * 100).toFixed(1)}%. Placing marker at click point`, 'warning', 4000);
+                    return { x: imgPos.x, y: imgPos.y, confidence: 0 };
+                } else {
+                    showToast(`Prediction confidence: ${(result.confidence * 100).toFixed(1)}%`, 'success', 2000);
+                }
+                // Return the center coordinates
+                return {
+                    x: result.target_center[0], 
+                    y: result.target_center[1],
+                    confidence: result.confidence
+                };
+            } catch (error) {
+                showToast('Error calling predict API. Placing marker at click point.', 'warning', 4000);
+                console.error('Error calling predict API:', error);
+                // Fallback to center of crop if API fails
+                return { x: imgPos.x, y: imgPos.y, confidence: 0 };
+            }
+        }
+
+        // Update info display
+        function updateInfo() {
+            const info = document.getElementById('info');
+            if (image) {
+                info.textContent = `Image: ${imagePath} | Points: ${keypoints.length}`;
+            } else {
+                info.textContent = 'No image loaded';
+            }
+        }
+
+        // Show toast notification
+        function showToast(message, type = 'warning', duration = 3000) {
+            console.info(message);
+            // Create toast element
+            const toast = document.createElement('div');
+            toast.className = `toast ${type}`;
+            toast.textContent = message;
+            
+            // Add to document
+            document.body.appendChild(toast);
+            
+            // Remove after duration
+            setTimeout(() => {
+                toast.style.animation = 'slideOutLeft 0.3s ease-out';
+                setTimeout(() => {
+                    document.body.removeChild(toast);
+                }, 300);
+            }, duration);
+        }
+
+        // Clear all keypoints
+        function clearKeypoints() {
+            if (keypoints.length > 0) {
+                if (confirm('Clear all keypoints?')) {
+                    keypoints = [];
+                    updateInfo();
+                    draw();
+                }
+            }
+        }
+
+        // Reset view
+        function resetView() {
+            if (!image) return;
+            
+            zoomLevel = 1.0;
+            centerImage();
+            document.getElementById('zoom-info').textContent = 'Zoom: 100%';
+            draw();
+        }
+
+        // Save keypoints to JSON
+        function saveKeypoints() {
+            if (keypoints.length === 0) {
+                alert('No keypoints to save');
+                return;
+            }
+
+            const data = {
+                image_path: imagePath,
+                image_size: [image.width, image.height],
+                keypoints: keypoints
+            };
+
+            const json = JSON.stringify(data, null, 2);
+            const blob = new Blob([json], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'keypoints.json';
+            a.click();
+            
+            URL.revokeObjectURL(url);
+        }
+
+        // Load keypoints from JSON
+        function loadKeypoints() {
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.accept = '.json';
+            
+            input.onchange = function(e) {
+                const file = e.target.files[0];
+                if (file) {
+                    const reader = new FileReader();
+                    reader.onload = function(event) {
+                        try {
+                            const data = JSON.parse(event.target.result);
+                            keypoints = data.keypoints.map(p => ({ x: p.x, y: p.y }));
+                            updateInfo();
+                            draw();
+                            alert(`Loaded ${keypoints.length} keypoints`);
+                        } catch (error) {
+                            alert('Failed to load keypoints: ' + error.message);
+                        }
+                    };
+                    reader.readAsText(file);
+                }
+            };
+            
+            input.click();
+        }
+    </script>
+</body>
+</html>
