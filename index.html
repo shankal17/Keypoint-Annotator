@@ -330,6 +330,10 @@
                         const cropWidth = 256;
                         const cropHeight = 256;
                         
+                        // Calculate click position RELATIVE to crop
+                        const clickInCropX = imgPos.x - cropX;
+                        const clickInCropY = imgPos.y - cropY;
+                        
                         // Create a temporary canvas to extract the crop
                         const tempCanvas = document.createElement('canvas');
                         tempCanvas.width = cropWidth;
@@ -346,10 +350,8 @@
                         // Get the cropped image as a data URL or ImageData
                         const croppedImageData = tempCtx.getImageData(0, 0, cropWidth, cropHeight);
                         
-                        console.log(`Cropped image at: (${cropX}, ${cropY}), size: ${cropWidth}x${cropHeight}`);
-                        
-                        // For now, we'll just use the click point as the center
-                        const centerPatch = await runModel(croppedImageData, tempCanvas, imgPos);
+                        // Run model, passing the click position as fallback
+                        const centerPatch = await runModel(croppedImageData, tempCanvas, clickInCropX, clickInCropY);
                         
                         // Transform to original image coordinates
                         const centerPatchGlobal = {
@@ -488,7 +490,7 @@
         }
 
         // Run model on cropped image
-        async function runModel(imageData, canvas, imgPos) {
+        async function runModel(imageData, canvas, clickX, clickY) {
             try {
                 // Convert canvas to blob (PNG format)
                 const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
@@ -509,12 +511,15 @@
                 
                 const result = await response.json();
                 console.log(`Model prediction: center=(${result.target_center[0]}, ${result.target_center[1]}), confidence=${result.confidence}`);
+                
                 if (result.confidence < 0.5) {
                     showToast(`Low confidence prediction: ${(result.confidence * 100).toFixed(1)}%. Placing marker at click point`, 'warning', 4000);
-                    return { x: imgPos.x, y: imgPos.y, confidence: 0 };
+                    // Return the actual click position within the crop
+                    return { x: clickX, y: clickY, confidence: 0 };
                 } else {
                     showToast(`Prediction confidence: ${(result.confidence * 100).toFixed(1)}%`, 'success', 2000);
                 }
+                
                 // Return the center coordinates
                 return {
                     x: result.target_center[0], 
@@ -524,10 +529,10 @@
             } catch (error) {
                 showToast('Error calling predict API. Placing marker at click point.', 'warning', 4000);
                 console.error('Error calling predict API:', error);
-                // Fallback to center of crop if API fails
-                return { x: imgPos.x, y: imgPos.y, confidence: 0 };
+                // Fallback to the actual click position within the crop
+                return { x: clickX, y: clickY, confidence: 0 };
             }
-        }
+}
 
         // Update info display
         function updateInfo() {
