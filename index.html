@@ -230,16 +230,18 @@
         // Get image coordinates from canvas coordinates
         function canvasToImage(canvasX, canvasY) {
             const scale = getScale();
-            const imgX = (canvasX - panOffsetX) / (scale * zoomLevel);
-            const imgY = (canvasY - panOffsetY) / (scale * zoomLevel);
+            const pixelOffset = 0.5 * scale * zoomLevel;
+            const imgX = (canvasX - panOffsetX - pixelOffset) / (scale * zoomLevel);
+            const imgY = (canvasY - panOffsetY - pixelOffset) / (scale * zoomLevel);
             return { x: imgX, y: imgY };
         }
 
         // Get canvas coordinates from image coordinates
         function imageToCanvas(imgX, imgY) {
             const scale = getScale();
-            const canvasX = imgX * scale * zoomLevel + panOffsetX;
-            const canvasY = imgY * scale * zoomLevel + panOffsetY;
+            const pixelOffset = 0.5 * scale * zoomLevel;
+            const canvasX = imgX * scale * zoomLevel + panOffsetX + pixelOffset;
+            const canvasY = imgY * scale * zoomLevel + panOffsetY + pixelOffset;
             return { x: canvasX, y: canvasY };
         }
 
@@ -259,8 +261,8 @@
             const displayWidth = image.width * scale * zoomLevel;
             const displayHeight = image.height * scale * zoomLevel;
             
-            panOffsetX = (canvas.width - displayWidth) / 2;
-            panOffsetY = (canvas.height - displayHeight) / 2;
+            panOffsetX = Math.round((canvas.width - displayWidth) / 2);
+            panOffsetY = Math.round((canvas.height - displayHeight) / 2);
         }
 
         // Draw everything
@@ -282,9 +284,13 @@
             keypoints.forEach((point, index) => {
                 const canvasPos = imageToCanvas(point.x, point.y);
                 
+                // Round to integer pixels for pixel-perfect rendering
+                const drawX = Math.round(canvasPos.x);
+                const drawY = Math.round(canvasPos.y);
+                
                 // Draw point
                 ctx.beginPath();
-                ctx.arc(canvasPos.x, canvasPos.y, pointRadius, 0, 2 * Math.PI);
+                ctx.arc(drawX, drawY, pointRadius, 0, 2 * Math.PI);
                 ctx.fillStyle = pointColor;
                 ctx.fill();
                 ctx.strokeStyle = 'white';
@@ -294,7 +300,7 @@
                 // Draw point number
                 ctx.fillStyle = 'yellow';
                 ctx.font = 'bold 12px Arial';
-                ctx.fillText((index + 1).toString(), canvasPos.x + pointRadius + 5, canvasPos.y - pointRadius - 2);
+                ctx.fillText((index + 1).toString(), drawX + pointRadius + 5, drawY - pointRadius - 2);
             });
 
             // Draw hover highlight
@@ -302,8 +308,11 @@
                 const point = keypoints[hoveredPointIndex];
                 const canvasPos = imageToCanvas(point.x, point.y);
                 
+                const drawX = Math.round(canvasPos.x);
+                const drawY = Math.round(canvasPos.y);
+                
                 ctx.beginPath();
-                ctx.arc(canvasPos.x, canvasPos.y, hoverRadius, 0, 2 * Math.PI);
+                ctx.arc(drawX, drawY, hoverRadius, 0, 2 * Math.PI);
                 ctx.strokeStyle = 'yellow';
                 ctx.lineWidth = 2;
                 ctx.stroke();
@@ -313,8 +322,8 @@
         // Mouse events
         canvas.addEventListener('mousedown', async function(e) {
             const rect = canvas.getBoundingClientRect();
-            const mouseX = e.clientX - rect.left;
-            const mouseY = e.clientY - rect.top;
+            const mouseX = e.clientX - Math.round(rect.left);
+            const mouseY = e.clientY - Math.round(rect.top);
 
             if (e.button === 0) { // Left click
                 if (!isPanning && image) {
@@ -389,8 +398,8 @@
 
         canvas.addEventListener('mousemove', function(e) {
             const rect = canvas.getBoundingClientRect();
-            const mouseX = e.clientX - rect.left;
-            const mouseY = e.clientY - rect.top;
+            const mouseX = e.clientX - Math.round(rect.left);
+            const mouseY = e.clientY - Math.round(rect.top);
 
             if (isPanning) {
                 const dx = mouseX - lastMouseX;
@@ -440,8 +449,8 @@
             if (!image) return;
 
             const rect = canvas.getBoundingClientRect();
-            const mouseX = e.clientX - rect.left;
-            const mouseY = e.clientY - rect.top;
+            const mouseX = e.clientX - Math.round(rect.left);
+            const mouseY = e.clientY - Math.round(rect.top);
 
             // Determine zoom direction
             const zoomFactor = e.deltaY < 0 ? 1.1 : 0.9;
@@ -459,9 +468,9 @@
             // Get where that point would be after zoom
             const canvasPosAfter = imageToCanvas(imgPosBefore.x, imgPosBefore.y);
 
-            // Adjust pan to keep point under mouse
-            panOffsetX += mouseX - canvasPosAfter.x;
-            panOffsetY += mouseY - canvasPosAfter.y;
+            // Adjust pan to keep point under mouse (round to prevent fractional offsets)
+            panOffsetX += Math.round(mouseX - canvasPosAfter.x);
+            panOffsetY += Math.round(mouseY - canvasPosAfter.y);
 
             // Update display
             document.getElementById('zoom-info').textContent = `Zoom: ${Math.round(zoomLevel * 100)}%`;
@@ -509,7 +518,6 @@
                     throw new Error(`HTTP error! status: ${response.status}`);
                 }
                 const result = await response.json();
-                console.log('Model result:', result);
                 console.log(`Model found ${result.keypoints.length} keypoints:`);
                 const numPredictions = result.keypoints.length;
                 for (let i=0; i<numPredictions; i++) {
